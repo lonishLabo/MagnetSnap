@@ -44,3 +44,6 @@ Windows標準のC#コンパイラを使うため、追加のインストール�
 ```powershell
 powershell -ExecutionPolicy Bypass -File .\build.ps1
 ```
+
+## ライセンス
+[MITライセンス](LICENSE)です。著作権表示とライセンス文を残せば、商用も含めて自由に利用・改変・再配布できます。無保証です。
