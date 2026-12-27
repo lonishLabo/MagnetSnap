@@ -88,7 +88,7 @@ namespace MagnetSnap
     {
         readonly Config c = Config.Load();
         readonly int startup0 = Startup.Get();
-        readonly NumericUpDown mag, lx, ly, px, py;
+        readonly NumericUpDown mag, magWindow, lx, ly, px, py;
         readonly CheckBox desktop, taskbar, window, outer, line, pixel, work, popup;
         readonly ComboBox key, mode, startup, windows;
         readonly TextBox exclude;
@@ -113,8 +113,9 @@ namespace MagnetSnap
             StartPosition = FormStartPosition.CenterScreen;
             ClientSize = new Size(480, 582);
 
-            var g1 = Group("吸着", 10, 132);
-            Label(g1, "強さ (ピクセル)", 14, 27); mag = Num(g1, 120, 24, 1, 100, c.Magnetism);
+            var g1 = Group("吸着 (強さの単位はピクセル)", 10, 132);
+            Label(g1, "画面の端などの強さ", 14, 27); mag = Num(g1, 140, 24, 1, 100, c.Magnetism);
+            Label(g1, "ウィンドウ同士の強さ", 235, 27); magWindow = Num(g1, 375, 24, 1, 100, c.MagnetismWindow);
             desktop = Check(g1, "画面の端につく", 14, 56, c.Desktop);
             taskbar = Check(g1, "タスクバーにつく", 235, 56, c.Taskbar);
             window = Check(g1, "ウィンドウ同士でつく", 14, 80, c.Window);
@@ -180,7 +181,7 @@ namespace MagnetSnap
 
         bool Apply()
         {
-            c.Magnetism = (int)mag.Value;
+            c.Magnetism = (int)mag.Value; c.MagnetismWindow = (int)magWindow.Value;
             c.Desktop = desktop.Checked; c.Taskbar = taskbar.Checked; c.Window = window.Checked;
             c.OnlyOuter = outer.Checked; c.Popup = popup.Checked;
             c.GridLine = line.Checked; c.GridLineX = (int)lx.Value; c.GridLineY = (int)ly.Value;

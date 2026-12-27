@@ -15,8 +15,8 @@ namespace MagnetSnap
         const int LO = 1, HI = 2;               // 左/上の辺、右/下の辺
         static readonly IntPtr TICK = (IntPtr)1, WATCH = (IntPtr)2;
 
-        // 吸着先の線。side はこちらのどの辺が付くか、lo..hi は線の長さ方向の範囲
-        struct Line { public int P, Lo, Hi, Side; }
+        // 吸着先の線。side はこちらのどの辺が付くか、lo..hi は線の長さ方向の範囲、power は吸着の強さ
+        struct Line { public int P, Lo, Hi, Side, Power; }
 
         // 1方向(X または Y)の状態
         struct Axis
@@ -26,6 +26,7 @@ namespace MagnetSnap
             public int Size;        // 幅または高さ
             public int Snap;        // 現在の吸着量
             public int Target, TargetEdge; // 吸着中の線と、付いている辺(0=吸着なし)
+            public int Power;       // 吸着中の線の強さ
             public int LastCur, LastEdge; public long Since;
             public bool Corrected; public int CorrectedFor;
         }
@@ -162,7 +163,7 @@ namespace MagnetSnap
         {
             if (a.TargetEdge == 0) return;
             int d = a.Target - (a.TargetEdge == LO ? lo : hi);
-            if (Math.Abs(d) > Cfg.Magnetism) return;
+            if (Math.Abs(d) > a.Power) return;
             if ((a.Edges & LO) != 0) dlo = d;
             if ((a.Edges & HI) != 0) dhi = d;
         }
@@ -312,21 +313,21 @@ namespace MagnetSnap
 
         void Find(ref Axis a, List<Line> lines, int lo, int hi, int plo, int phi)
         {
-            int s = Cfg.Magnetism, best = s + 1;
+            int best = int.MaxValue;
             for (int i = 0; i < lines.Count; i++)
             {
                 Line n = lines[i];
-                if (plo - s > n.Hi || phi + s < n.Lo) continue;
-                if ((n.Side & a.Edges & LO) != 0) Try(ref a, ref best, n.P, lo, LO);
-                if ((n.Side & a.Edges & HI) != 0) Try(ref a, ref best, n.P, hi, HI);
+                if (plo - n.Power > n.Hi || phi + n.Power < n.Lo) continue;
+                if ((n.Side & a.Edges & LO) != 0) Try(ref a, ref best, ref n, lo, LO);
+                if ((n.Side & a.Edges & HI) != 0) Try(ref a, ref best, ref n, hi, HI);
             }
         }
 
-        static void Try(ref Axis a, ref int best, int p, int edge, int which)
+        static void Try(ref Axis a, ref int best, ref Line n, int edge, int which)
         {
-            int d = Math.Abs(p - edge);
-            if (d >= best) return;
-            best = d; a.Snap = p - edge; a.Target = p; a.TargetEdge = which;
+            int d = Math.Abs(n.P - edge);
+            if (d > n.Power || d >= best) return;
+            best = d; a.Snap = n.P - edge; a.Target = n.P; a.TargetEdge = which; a.Power = n.Power;
         }
 
         // ---- 吸着先の収集(ドラッグ開始時に一度だけ) ----
@@ -343,18 +344,19 @@ namespace MagnetSnap
             var mi = new MONITORINFO(); mi.cbSize = Marshal.SizeOf(typeof(MONITORINFO));
             if (!Native.GetMonitorInfo(mon, ref mi)) return true;
             mons.Add(mi.rcMonitor);
-            if (Cfg.Desktop) Edges(ref mi.rcMonitor, LO, HI);
-            if (Cfg.Taskbar) Edges(ref mi.rcWork, LO, HI);
+            int s = Cfg.Magnetism;
+            if (Cfg.Desktop) Edges(ref mi.rcMonitor, LO, HI, s);
+            if (Cfg.Taskbar) Edges(ref mi.rcWork, LO, HI, s);
             RECT g = Cfg.GridWork ? mi.rcWork : mi.rcMonitor;
             if (Cfg.GridLine)
             {
-                for (int i = 1; i <= Cfg.GridLineX; i++) Add(xs, g.L + g.W * i / (Cfg.GridLineX + 1), g.T, g.B, 3);
-                for (int i = 1; i <= Cfg.GridLineY; i++) Add(ys, g.T + g.H * i / (Cfg.GridLineY + 1), g.L, g.R, 3);
+                for (int i = 1; i <= Cfg.GridLineX; i++) Add(xs, g.L + g.W * i / (Cfg.GridLineX + 1), g.T, g.B, 3, s);
+                for (int i = 1; i <= Cfg.GridLineY; i++) Add(ys, g.T + g.H * i / (Cfg.GridLineY + 1), g.L, g.R, 3, s);
             }
             if (Cfg.GridPixel)
             {
-                for (int x = g.L + Cfg.GridPixelX; x < g.R; x += Cfg.GridPixelX) Add(xs, x, g.T, g.B, 3);
-                for (int y = g.T + Cfg.GridPixelY; y < g.B; y += Cfg.GridPixelY) Add(ys, y, g.L, g.R, 3);
+                for (int x = g.L + Cfg.GridPixelX; x < g.R; x += Cfg.GridPixelX) Add(xs, x, g.T, g.B, 3, s);
+                for (int y = g.T + Cfg.GridPixelY; y < g.B; y += Cfg.GridPixelY) Add(ys, y, g.L, g.R, 3, s);
             }
             return true;
         }
@@ -370,20 +372,20 @@ namespace MagnetSnap
             }
             above.Add(r);
             if (Cfg.Excluded(h)) return true;
-            Edges(ref r, Cfg.OnlyOuter ? HI : 3, Cfg.OnlyOuter ? LO : 3);
+            Edges(ref r, Cfg.OnlyOuter ? HI : 3, Cfg.OnlyOuter ? LO : 3, Cfg.MagnetismWindow);
             return true;
         }
 
-        static void Add(List<Line> to, int p, int lo, int hi, int side)
+        static void Add(List<Line> to, int p, int lo, int hi, int side, int power)
         {
-            Line n; n.P = p; n.Lo = lo; n.Hi = hi; n.Side = side;
+            Line n; n.P = p; n.Lo = lo; n.Hi = hi; n.Side = side; n.Power = power;
             to.Add(n);
         }
 
-        void Edges(ref RECT r, int loSide, int hiSide)
+        void Edges(ref RECT r, int loSide, int hiSide, int power)
         {
-            Add(xs, r.L, r.T, r.B, loSide); Add(xs, r.R, r.T, r.B, hiSide);
-            Add(ys, r.T, r.L, r.R, loSide); Add(ys, r.B, r.L, r.R, hiSide);
+            Add(xs, r.L, r.T, r.B, loSide, power); Add(xs, r.R, r.T, r.B, hiSide, power);
+            Add(ys, r.T, r.L, r.R, loSide, power); Add(ys, r.B, r.L, r.R, hiSide, power);
         }
 
         // 画面に見えている通常のウィンドウか

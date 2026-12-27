@@ -8,7 +8,7 @@ using System.Security.Principal;
 using System.Threading;
 
 [assembly: AssemblyTitle("MagnetSnap")]
-[assembly: AssemblyVersion("1.0.0.0")]
+[assembly: AssemblyVersion("1.1.0.0")]
 
 namespace MagnetSnap
 {

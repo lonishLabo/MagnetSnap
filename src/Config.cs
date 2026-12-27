@@ -8,7 +8,8 @@ namespace MagnetSnap
     // キー名は旧マグネットウィンドウの MgntWnd.ini に合わせてあり、初回はそのまま引き継ぐ
     class Config
     {
-        public int Magnetism = 20;
+        public int Magnetism = 20;      // 画面の端、タスクバー、グリッドの強さ
+        public int MagnetismWindow = 20; // ウィンドウ同士の強さ
         public bool Desktop = true, Taskbar = true, Window = true, OnlyOuter;
         public bool GridLine, GridPixel, GridWork = true;
         public int GridLineX = 7, GridLineY = 5, GridPixelX = 128, GridPixelY = 128;
@@ -22,7 +23,7 @@ namespace MagnetSnap
 
         public static Config Load()
         {
-            var c = new Config();
+            var c = new Config { MagnetismWindow = 0 };
             string old = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData), @"3rd Project\MagnetWindow\MgntWnd.ini");
             string path = File.Exists(IniPath) ? IniPath : old;
             try
@@ -32,6 +33,7 @@ namespace MagnetSnap
             }
             catch (IOException) { }
             catch (UnauthorizedAccessException) { }
+            if (c.MagnetismWindow == 0) c.MagnetismWindow = c.Magnetism; // 1.0.0以前の設定には項目がない
             return c;
         }
 
@@ -46,6 +48,7 @@ namespace MagnetSnap
             switch (k)
             {
                 case "Magnetism": Magnetism = Clamp(n, 1, 100); break;
+                case "MagnetismWindow": MagnetismWindow = Clamp(n, 1, 100); break;
                 case "ChkDesktop": Desktop = n != 0; break;
                 case "ChkTaskbar": Taskbar = n != 0; break;
                 case "ChkWindow": Window = n != 0; break;
@@ -68,7 +71,7 @@ namespace MagnetSnap
         public void Save()
         {
             var s = new StringBuilder("[setting]\r\n");
-            Put(s, "Magnetism", Magnetism);
+            Put(s, "Magnetism", Magnetism); Put(s, "MagnetismWindow", MagnetismWindow);
             Put(s, "ChkDesktop", Desktop); Put(s, "ChkTaskbar", Taskbar);
             Put(s, "ChkWindow", Window); Put(s, "ChkOnlyOuterSnap", OnlyOuter);
             Put(s, "ChkGridLine", GridLine); Put(s, "GridLineX", GridLineX); Put(s, "GridLineY", GridLineY);
