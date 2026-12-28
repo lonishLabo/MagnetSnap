@@ -8,7 +8,7 @@ ExcelやPowerShell、Windows Terminalのウィンドウにも吸着します。
 - ほかのアプリへのDLL注入なし、ネットワーク通信なし
 
 ## ダウンロード
-[最新版のページ](https://github.com/lonishLabo/MagnetSnap/releases/latest)から `MagnetSnap-1.0.0.zip` を入手し、好きなフォルダに展開してください。
+[最新版のページ](https://github.com/lonishLabo/MagnetSnap/releases/latest)から `MagnetSnap-1.1.0.zip` を入手し、好きなフォルダに展開してください。
 
 動作環境は64bit版のWindows 10 / 11です(動作確認はWindows 11のみ)。
 
