@@ -13,10 +13,13 @@ namespace MagnetSnap
     {
         const uint CAPTURESTART = 8, CAPTUREEND = 9, MOVESTART = 10, MOVEEND = 11;
         const int LO = 1, HI = 2;               // 左/上の辺、右/下の辺
+        const int MAXDEPTH = 4;                 // 手前にこの枚数以上重なっているウィンドウは吸着先にしない
+        const int TOUCH = 8;                    // これ以下の重なりは、隣に並んでいるだけとみなす
         static readonly IntPtr TICK = (IntPtr)1, WATCH = (IntPtr)2;
 
-        // 吸着先の線。side はこちらのどの辺が付くか、lo..hi は線の長さ方向の範囲、power は吸着の強さ
-        struct Line { public int P, Lo, Hi, Side, Power; }
+        // 吸着先の線。side はこちらのどの辺が付くか、lo..hi は線の長さ方向の範囲、power は吸着の強さ、
+        // first は画面の端とタスクバー(届く範囲にあれば、ほかの線より優先する)
+        struct Line { public int P, Lo, Hi, Side, Power; public bool First; }
 
         // 1方向(X または Y)の状態
         struct Axis
@@ -29,6 +32,11 @@ namespace MagnetSnap
             public int Power;       // 吸着中の線の強さ
             public int LastCur, LastEdge; public long Since;
             public bool Corrected; public int CorrectedFor;
+            // 以下はリモートデスクトップの時だけ使う
+            public int V;           // 吸着がなかった場合のカーソル位置
+            public bool Landed;     // カーソルを戻す指示が接続元に届いたか
+            public long WarpSince;  // その指示を出した時刻
+            public bool Blocked; public int Block, BlockPower; public long BlockSince; // 離れた直後の、基準辺の吸着位置
         }
 
         public Config Cfg;
@@ -49,6 +57,8 @@ namespace MagnetSnap
         POINT cur0, cur;        // cur: 実際のカーソル位置
         Axis ax, ay;
         int corrections;
+        bool remote, sent;      // リモートデスクトップか、直前にカーソルを実際に動かしたか
+        POINT prev;             // 直前に届いたカーソル位置
 
         public Snapper(IntPtr wnd, Config cfg)
         {
@@ -118,7 +128,8 @@ namespace MagnetSnap
             target = h; native = isNative; known = false; corrections = 0;
             wasArranged = Native.Arranged(h);
             ax = new Axis(); ay = new Axis();
-            Native.GetCursorPos(out cur0); cur = cur0;
+            Native.GetCursorPos(out cur0); cur = prev = cur0;
+            remote = Native.GetSystemMetrics(0x1000) != 0; sent = false;
             Collect();
             mouseHook = Native.SetWindowsHookEx(14, hookProc, module, 0);
             if (mouseHook == IntPtr.Zero) return;
@@ -178,7 +189,13 @@ namespace MagnetSnap
                 if (p.X != cur.X || p.Y != cur.Y)
                 {
                     if (!known) { RECT r; if (Native.Frame(target, out r)) Identify(ref r); }
-                    if (known)
+                    if (known && remote)
+                    {
+                        corrections = 0;
+                        POINT v;
+                        if (StepRemote(p, out v)) { Warp(v); return (IntPtr)1; }
+                    }
+                    else if (known)
                     {
                         corrections = 0;
                         // 吸着で止めている分を戻した、本来のカーソル位置
@@ -191,6 +208,58 @@ namespace MagnetSnap
                 }
             }
             return Native.CallNextHookEx(mouseHook, code, w, l);
+        }
+
+        // リモートデスクトップでは、接続元のカーソル位置がそのまま届き、カーソルを戻す指示は遅れて効く。
+        // 離れる時にカーソルを動かすと、遅れて届いた位置でまた吸着して震えるので、その場から離す。
+        // 戻り値: カーソルを線の位置に置く必要があるか
+        bool StepRemote(POINT p, out POINT v)
+        {
+            Axis x0 = ax, y0 = ay;
+            v.X = Virtual(ref ax, p.X, prev.X, cur.X); v.Y = Virtual(ref ay, p.Y, prev.Y, cur.Y);
+            // 線に沿って動かしている間の小さな手ぶれは、離す動きに数えない
+            int dx = Math.Abs(v.X - ax.V), dy = Math.Abs(v.Y - ay.V);
+            if (ax.TargetEdge != 0 && ay.TargetEdge == 0 && dy >= dx * 3) v.X = ax.V;
+            if (ay.TargetEdge != 0 && ax.TargetEdge == 0 && dx >= dy * 3) v.Y = ay.V;
+            Compute(v);
+            bool rx = Released(ref ax, ref x0, v.X), ry = Released(ref ay, ref y0, v.Y);
+            if (rx) v.X = p.X;
+            if (ry) v.Y = p.Y;
+            if (rx || ry) Compute(v);
+            Settle(ref ax, v.X, p.X, cur.X, x0.TargetEdge != 0);
+            Settle(ref ay, v.Y, p.Y, cur.Y, y0.TargetEdge != 0);
+            prev = p;
+            int cx = v.X + ax.Snap, cy = v.Y + ay.Snap;
+            bool warp = cx != p.X || cy != p.Y;
+            sent = warp && (cx != cur.X || cy != cur.Y);
+            return warp;
+        }
+
+        // 吸着中の本来の位置。戻す指示が効いた後は戻した位置から、効く前や動かしていない時は前回の位置から測る
+        int Virtual(ref Axis a, int p, int last, int c)
+        {
+            if (a.TargetEdge == 0) return p;
+            if (!a.Landed && Math.Abs(p - c) < Math.Abs(p - last)) { a.Landed = true; return a.V + p - c; }
+            // 一定の速さで動かしていると位置だけでは見分けられないので、0.1秒たてば届いたとみなす
+            if (!a.Landed && Stopwatch.GetTimestamp() - a.WarpSince > Stopwatch.Frequency / 10) a.Landed = true;
+            return a.V + p - (a.Landed && sent ? c : last);
+        }
+
+        // 吸着が外れたか。離れた位置の線へ直接移ると往復することがあるので、その場合もいったん外す
+        static bool Released(ref Axis a, ref Axis old, int v)
+        {
+            int was = old.V + old.Snap + old.Off;
+            if (old.TargetEdge == 0 || (a.TargetEdge != 0 && Math.Abs(v + a.Snap + a.Off - was) <= old.Power)) return false;
+            a.Blocked = true; a.Block = was; a.BlockPower = old.Power;
+            a.BlockSince = Stopwatch.GetTimestamp();
+            return true;
+        }
+
+        static void Settle(ref Axis a, int v, int p, int c, bool held)
+        {
+            a.V = v;
+            int to = v + a.Snap;
+            if (a.TargetEdge != 0 && (!held || to != c)) { a.Landed = Math.Abs(p - to) <= 2; a.WarpSince = Stopwatch.GetTimestamp(); }
         }
 
         void Warp(POINT v)
@@ -221,7 +290,14 @@ namespace MagnetSnap
                 POINT v; v.X = cur.X - ax.Snap; v.Y = cur.Y - ay.Snap;
                 int sx = ax.Snap, sy = ay.Snap;
                 Compute(v);
-                if (sx != ax.Snap || sy != ay.Snap) Warp(v);
+                if (sx != ax.Snap || sy != ay.Snap)
+                {
+                    ax.V = v.X; ay.V = v.Y;
+                    if (sx != ax.Snap) { ax.Landed = false; ax.WarpSince = Stopwatch.GetTimestamp(); }
+                    if (sy != ay.Snap) { ay.Landed = false; ay.WarpSince = Stopwatch.GetTimestamp(); }
+                    sent = true;
+                    Warp(v);
+                }
             }
             if (Cfg.Popup) popup.Show(target, ref r);
         }
@@ -313,21 +389,32 @@ namespace MagnetSnap
 
         void Find(ref Axis a, List<Line> lines, int lo, int hi, int plo, int phi)
         {
-            int best = int.MaxValue;
+            int best = int.MaxValue; bool first = false;
+            // 離れた後の0.3秒間は、遅れて届く古い位置で付き直さないよう、どの線にも付かない。
+            // その後も、いったん「強さ」より離れるまでは、元の位置へ引き戻す線には付かない。
+            // 両側の辺が別々の線に密着していることがあるので、線ではなく位置で比べる
+            int pos = a.Edges == HI ? hi : lo;
+            if (a.Blocked)
+            {
+                if (Stopwatch.GetTimestamp() - a.BlockSince < Stopwatch.Frequency * 3 / 10) return;
+                if (Math.Abs(a.Block - pos) > a.BlockPower) a.Blocked = false;
+            }
             for (int i = 0; i < lines.Count; i++)
             {
                 Line n = lines[i];
                 if (plo - n.Power > n.Hi || phi + n.Power < n.Lo) continue;
-                if ((n.Side & a.Edges & LO) != 0) Try(ref a, ref best, ref n, lo, LO);
-                if ((n.Side & a.Edges & HI) != 0) Try(ref a, ref best, ref n, hi, HI);
+                if ((n.Side & a.Edges & LO) != 0 && !Back(ref a, pos + n.P - lo)) Try(ref a, ref best, ref first, ref n, lo, LO);
+                if ((n.Side & a.Edges & HI) != 0 && !Back(ref a, pos + n.P - hi)) Try(ref a, ref best, ref first, ref n, hi, HI);
             }
         }
 
-        static void Try(ref Axis a, ref int best, ref Line n, int edge, int which)
+        static bool Back(ref Axis a, int pos) { return a.Blocked && Math.Abs(pos - a.Block) <= a.BlockPower; }
+
+        static void Try(ref Axis a, ref int best, ref bool first, ref Line n, int edge, int which)
         {
             int d = Math.Abs(n.P - edge);
-            if (d > n.Power || d >= best) return;
-            best = d; a.Snap = n.P - edge; a.Target = n.P; a.TargetEdge = which; a.Power = n.Power;
+            if (d > n.Power || (n.First == first ? d >= best : first)) return;
+            best = d; first = n.First; a.Snap = n.P - edge; a.Target = n.P; a.TargetEdge = which; a.Power = n.Power;
         }
 
         // ---- 吸着先の収集(ドラッグ開始時に一度だけ) ----
@@ -345,8 +432,8 @@ namespace MagnetSnap
             if (!Native.GetMonitorInfo(mon, ref mi)) return true;
             mons.Add(mi.rcMonitor);
             int s = Cfg.Magnetism;
-            if (Cfg.Desktop) Edges(ref mi.rcMonitor, LO, HI, s);
-            if (Cfg.Taskbar) Edges(ref mi.rcWork, LO, HI, s);
+            if (Cfg.Desktop) Edges(ref mi.rcMonitor, LO, HI, s, true);
+            if (Cfg.Taskbar) Edges(ref mi.rcWork, LO, HI, s, true);
             RECT g = Cfg.GridWork ? mi.rcWork : mi.rcMonitor;
             if (Cfg.GridLine)
             {
@@ -365,27 +452,40 @@ namespace MagnetSnap
         {
             RECT r;
             if (h == target || !IsCandidate(h) || !Native.Frame(h, out r) || r.W < 32 || r.H < 16) return true;
-            for (int i = 0; i < above.Count; i++) // 手前のウィンドウに完全に隠れている
-            {
-                RECT a = above[i];
-                if (r.L >= a.L && r.T >= a.T && r.R <= a.R && r.B <= a.B) return true;
-            }
+            int depth = Depth(ref r, above);
+            if (depth < 0) return true;
             above.Add(r);
-            if (Cfg.Excluded(h)) return true;
-            Edges(ref r, Cfg.OnlyOuter ? HI : 3, Cfg.OnlyOuter ? LO : 3, Cfg.MagnetismWindow);
+            if (depth >= MAXDEPTH || Cfg.Excluded(h)) return true;
+            Edges(ref r, Cfg.OnlyOuter ? HI : 3, Cfg.OnlyOuter ? LO : 3, Weaken(Cfg.MagnetismWindow, depth), false);
             return true;
         }
 
-        static void Add(List<Line> to, int p, int lo, int hi, int side, int power)
+        // 手前に重なっているウィンドウの枚数。手前の1枚に完全に隠れていれば -1
+        static int Depth(ref RECT r, List<RECT> above)
         {
-            Line n; n.P = p; n.Lo = lo; n.Hi = hi; n.Side = side; n.Power = power;
+            int n = 0;
+            for (int i = 0; i < above.Count; i++)
+            {
+                RECT a = above[i];
+                if (r.L >= a.L && r.T >= a.T && r.R <= a.R && r.B <= a.B) return -1;
+                if (Math.Min(r.R, a.R) - Math.Max(r.L, a.L) > TOUCH && Math.Min(r.B, a.B) - Math.Max(r.T, a.T) > TOUCH) n++;
+            }
+            return n;
+        }
+
+        // 背面側ほど弱くする。1枚重なるごとに半分(端数は切り上げ)
+        static int Weaken(int power, int depth) { return (power + (1 << depth) - 1) >> depth; }
+
+        static void Add(List<Line> to, int p, int lo, int hi, int side, int power, bool first = false)
+        {
+            Line n; n.P = p; n.Lo = lo; n.Hi = hi; n.Side = side; n.Power = power; n.First = first;
             to.Add(n);
         }
 
-        void Edges(ref RECT r, int loSide, int hiSide, int power)
+        void Edges(ref RECT r, int loSide, int hiSide, int power, bool first)
         {
-            Add(xs, r.L, r.T, r.B, loSide, power); Add(xs, r.R, r.T, r.B, hiSide, power);
-            Add(ys, r.T, r.L, r.R, loSide, power); Add(ys, r.B, r.L, r.R, hiSide, power);
+            Add(xs, r.L, r.T, r.B, loSide, power, first); Add(xs, r.R, r.T, r.B, hiSide, power, first);
+            Add(ys, r.T, r.L, r.R, loSide, power, first); Add(ys, r.B, r.L, r.R, hiSide, power, first);
         }
 
         // 画面に見えている通常のウィンドウか

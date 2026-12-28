@@ -82,6 +82,7 @@ namespace MagnetSnap
         [DllImport("user32")] public static extern bool GetCursorPos(out POINT p);
         [DllImport("user32")] public static extern bool SetCursorPos(int x, int y);
         [DllImport("user32")] public static extern short GetAsyncKeyState(int vk);
+        [DllImport("user32")] public static extern int GetSystemMetrics(int i);
 
         [DllImport("user32")] public static extern bool EnumWindows(EnumProc p, IntPtr l);
         [DllImport("user32")] public static extern bool EnumDisplayMonitors(IntPtr dc, IntPtr clip, MonProc p, IntPtr l);
